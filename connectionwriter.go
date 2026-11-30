@@ -22,7 +22,32 @@ type ConnectionWriter interface {
 	Close() error
 }
 
+// Option configures the connection made by NewClientWithOptions or
+// NewConnectionWriterWithOptions.
+type Option func(*options)
+
+type options struct {
+	tlsConfig *tls.Config
+}
+
+// WithTLSConfig sets the TLS configuration for TLS and HTTPS connections.
+func WithTLSConfig(config *tls.Config) Option {
+	return func(o *options) { o.tlsConfig = config }
+}
+
+// NewConnectionWriter connects to the server at address. tlsconfig is used for
+// TLS and HTTPS connections and may be nil. Use NewConnectionWriterWithOptions
+// to set further options.
 func NewConnectionWriter(connectionType ConnectionType, address string, tlsconfig *tls.Config) (ConnectionWriter, error) {
+	return NewConnectionWriterWithOptions(connectionType, address, WithTLSConfig(tlsconfig))
+}
+
+// NewConnectionWriterWithOptions connects to the server at address, configured by opts.
+func NewConnectionWriterWithOptions(connectionType ConnectionType, address string, opts ...Option) (ConnectionWriter, error) {
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
 	// Validate data
 	switch connectionType {
 	case ConnectionUDP, ConnectionTCP, ConnectionTLS, ConnectionHTTP:
@@ -35,9 +60,9 @@ func NewConnectionWriter(connectionType ConnectionType, address string, tlsconfi
 			panic("DefaultTransport is not of type *http.Transport")
 		}
 		transport := defaultTransport
-		if tlsconfig != nil {
+		if o.tlsConfig != nil {
 			transport = defaultTransport.Clone()
-			transport.TLSClientConfig = tlsconfig
+			transport.TLSClientConfig = o.tlsConfig
 		}
 		return &httpWriter{
 			httpURL: address,
@@ -49,7 +74,7 @@ func NewConnectionWriter(connectionType ConnectionType, address string, tlsconfi
 	var err error
 	// connect via udp / tcp / tls
 	if connectionType == ConnectionTLS {
-		conn, err = tls.Dial(string(ConnectionTCP), address, tlsconfig)
+		conn, err = tls.Dial(string(ConnectionTCP), address, o.tlsConfig)
 	} else {
 		conn, err = net.Dial(string(connectionType), address)
 	}

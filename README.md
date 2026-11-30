@@ -19,7 +19,7 @@ import (
 const SyslogServer = "<hostname>:<port>"
 
 func main() {
-    client, err := syslog.NewClient(syslog.ConnectionUDP, SyslogServer)
+    client, err := syslog.NewClient(syslog.ConnectionUDP, SyslogServer, nil)
     if err != nil {
         ...
     }

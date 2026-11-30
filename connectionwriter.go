@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 )
 
 // connWriter is used to write to the connection.
@@ -28,6 +29,7 @@ type Option func(*options)
 
 type options struct {
 	tlsConfig *tls.Config
+	timeout   time.Duration
 }
 
 // WithTLSConfig sets the TLS configuration for TLS and HTTPS connections.
@@ -35,9 +37,19 @@ func WithTLSConfig(config *tls.Config) Option {
 	return func(o *options) { o.tlsConfig = config }
 }
 
+// WithTimeout limits how long establishing the connection and sending each
+// message may block, including resolving the server's host name. A message
+// that hits the timeout fails with an error. On TCP and TLS, a write only
+// blocks once the send buffer is full, so a stalled server is noticed late; if
+// part of a message was written by then, the connection is closed. A timeout
+// of 0 means no limit.
+func WithTimeout(timeout time.Duration) Option {
+	return func(o *options) { o.timeout = timeout }
+}
+
 // NewConnectionWriter connects to the server at address. tlsconfig is used for
 // TLS and HTTPS connections and may be nil. Use NewConnectionWriterWithOptions
-// to set further options.
+// to set further options, such as a timeout.
 func NewConnectionWriter(connectionType ConnectionType, address string, tlsconfig *tls.Config) (ConnectionWriter, error) {
 	return NewConnectionWriterWithOptions(connectionType, address, WithTLSConfig(tlsconfig))
 }
@@ -66,22 +78,23 @@ func NewConnectionWriterWithOptions(connectionType ConnectionType, address strin
 		}
 		return &httpWriter{
 			httpURL: address,
-			client:  http.Client{Transport: transport},
+			client:  http.Client{Transport: transport, Timeout: o.timeout},
 		}, nil
 	}
 
 	var conn net.Conn
 	var err error
 	// connect via udp / tcp / tls
+	dialer := &net.Dialer{Timeout: o.timeout}
 	if connectionType == ConnectionTLS {
-		conn, err = tls.Dial(string(ConnectionTCP), address, o.tlsConfig)
+		conn, err = tls.DialWithDialer(dialer, string(ConnectionTCP), address, o.tlsConfig)
 	} else {
-		conn, err = net.Dial(string(connectionType), address)
+		conn, err = dialer.Dial(string(connectionType), address)
 	}
 	if err != nil {
 		return nil, err
 	}
-	return &basicWriter{conn: conn}, nil
+	return &basicWriter{conn: conn, timeout: o.timeout}, nil
 }
 
 type httpWriter struct {
@@ -129,8 +142,9 @@ func (h *httpWriter) SourceIP() (net.IP, error) {
 	if url.Port() == "" {
 		addr += ":80"
 	}
-	// Create a temporary, non-physical connection to determine the local IP (no handshake in UDP)
-	conn, err := net.Dial("udp", addr)
+	// Create a temporary, non-physical connection to determine the local IP (no handshake in UDP).
+	// Resolving the host can still block, so the timeout applies here as well.
+	conn, err := (&net.Dialer{Timeout: h.client.Timeout}).Dial("udp", addr)
 	if err != nil {
 		return net.IP{}, fmt.Errorf("could not create logical connection to determine local IP: %w", err)
 	}
@@ -145,7 +159,8 @@ func (h *httpWriter) SourceIP() (net.IP, error) {
 // basicWriter writes messages to a TCP/UDP connection.
 type basicWriter struct {
 	conn         net.Conn
-	bytesWritten int64 // Number of bytes written
+	timeout      time.Duration // Limit for each write, 0 for none
+	bytesWritten int64         // Number of bytes written
 }
 
 // WriteString writes a string to the connection.
@@ -154,6 +169,11 @@ func (b *basicWriter) WriteString(s string, contentType string) (int, error) {
 	// especially for data streams like TCP where we don't have the "one message per datagram" concept.
 	if !strings.HasSuffix(s, "\n") {
 		s += "\n"
+	}
+	if b.timeout > 0 {
+		if err := b.conn.SetWriteDeadline(time.Now().Add(b.timeout)); err != nil {
+			return 0, err
+		}
 	}
 	// Send the message via TCP/UDP
 	n, err := fmt.Fprint(b.conn, s)

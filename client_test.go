@@ -1,9 +1,11 @@
 package simplesyslog
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -298,5 +300,52 @@ func init() {
 	tlsConfig = &tls.Config{
 		Certificates: []tls.Certificate{*cert},
 		MinVersion:   tls.VersionTLS11,
+	}
+}
+
+func TestWithTimeout(t *testing.T) {
+	release := make(chan struct{})
+	ts := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	defer ts.Close()
+	defer close(release)
+
+	client, err := NewClientWithOptions(ConnectionHTTP, ts.URL, WithTimeout(50*time.Millisecond))
+	if err != nil {
+		t.Fatalf("could not create client: %s", err)
+	}
+	defer func() { _ = client.Close() }()
+	var netErr net.Error
+	if err := client.SendRaw("foo"); !errors.As(err, &netErr) || !netErr.Timeout() {
+		t.Fatalf("expected timeout error, got: %v", err)
+	}
+}
+
+// TestWithTimeoutResolve checks that the timeout also limits resolving the
+// host name of an HTTP server while the client is created.
+func TestWithTimeoutResolve(t *testing.T) {
+	oldResolver := net.DefaultResolver
+	defer func() { net.DefaultResolver = oldResolver }()
+	net.DefaultResolver = &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			<-ctx.Done() // DNS server never answers
+			return nil, ctx.Err()
+		},
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		client, err := NewClientWithOptions(ConnectionHTTP, "http://slow.invalid/", WithTimeout(50*time.Millisecond))
+		if err != nil {
+			t.Errorf("could not create client: %s", err)
+			return
+		}
+		_ = client.Close()
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("creating the client blocked on name resolution despite the timeout")
 	}
 }

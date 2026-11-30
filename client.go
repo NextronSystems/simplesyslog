@@ -56,7 +56,7 @@ type Client struct {
 
 // NewClient initializes a new server connection. tlsconfig is used for TLS and
 // HTTPS connections and may be nil. Use NewClientWithOptions to set further
-// options.
+// options, such as a timeout.
 // Examples:
 //   - NewClient(ConnectionUDP, "172.0.0.1:514", nil)
 //   - NewClient(ConnectionTCP, ":514", nil)
@@ -69,7 +69,7 @@ func NewClient(connectionType ConnectionType, address string, tlsconfig *tls.Con
 // NewClientWithOptions initializes a new server connection configured by opts.
 // Examples:
 //   - NewClientWithOptions(ConnectionUDP, "172.0.0.1:514")
-//   - NewClientWithOptions(ConnectionTLS, "172.0.0.1:514", WithTLSConfig(config))
+//   - NewClientWithOptions(ConnectionTLS, "172.0.0.1:514", WithTLSConfig(config), WithTimeout(10*time.Second))
 func NewClientWithOptions(connectionType ConnectionType, address string, opts ...Option) (*Client, error) {
 	connWriter, err := NewConnectionWriterWithOptions(connectionType, address, opts...)
 	if err != nil {

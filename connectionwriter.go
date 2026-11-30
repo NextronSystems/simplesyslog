@@ -158,6 +158,10 @@ func (b *basicWriter) WriteString(s string, contentType string) (int, error) {
 	// Send the message via TCP/UDP
 	n, err := fmt.Fprint(b.conn, s)
 	b.bytesWritten += int64(n)
+	if n > 0 && err != nil {
+		// Partial write, connection is unusable from now on, so close it
+		_ = b.conn.Close()
+	}
 	return n, err
 }
 

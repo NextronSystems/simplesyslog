@@ -102,10 +102,10 @@ func (h *httpWriter) WriteString(s string, contentType string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return 0, fmt.Errorf("HTTP request to write the message failed with status code %d", resp.StatusCode)
 	}
-	defer func() { _ = resp.Body.Close() }()
 	h.bytesWritten += int64(len(s))
 	return len(s), nil
 }

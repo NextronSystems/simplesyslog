@@ -2,8 +2,10 @@ package simplesyslog
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -303,7 +305,132 @@ func init() {
 	}
 }
 
-func TestWithTimeout(t *testing.T) {
+// isTimeout reports whether err is a network timeout.
+func isTimeout(err error) bool {
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
+// streamTimeoutClient starts a TCP or TLS server that passes its single
+// connection to serve, and returns a client connected to it with the given timeout.
+func streamTimeoutClient(t *testing.T, network string, timeout time.Duration, serve func(conn net.Conn)) *Client {
+	t.Helper()
+	var listener net.Listener
+	var err error
+	if network == "tls" {
+		listener, err = tls.Listen("tcp", host, tlsConfig)
+	} else {
+		listener, err = net.Listen("tcp", host)
+	}
+	if err != nil {
+		t.Fatalf("could not listen: %s", err)
+	}
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		_ = listener.Close()
+		<-done // ensure the goroutine is finished before returning
+	})
+	go func() {
+		defer close(done)
+		conn, err := listener.Accept()
+		if err != nil {
+			t.Errorf("could not accept connection: %s", err)
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		if tlsConn, ok := conn.(*tls.Conn); ok {
+			// Handshake is lazy and will be done on first read/write, but we want to ensure it is done before we block the connection
+			if err := tlsConn.Handshake(); err != nil {
+				t.Errorf("handshake failed: %s", err)
+				return
+			}
+		}
+		if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			t.Errorf("could not set read deadline: %s", err)
+			return
+		}
+		serve(conn)
+	}()
+	client, err := NewClientWithOptions(ConnectionType(network), listener.Addr().String(),
+		WithTLSConfig(&tls.Config{InsecureSkipVerify: true}), WithTimeout(timeout))
+	if err != nil {
+		t.Fatalf("could not create client: %s", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	return client
+}
+
+// TestStreamWithTimeout checks that a message to a stalled server times out
+// and that the connection is closed after the resulting partial write.
+func TestStreamWithTimeout(t *testing.T) {
+	for _, network := range []string{"tcp", "tls"} {
+		t.Run(network, func(t *testing.T) {
+			release := make(chan struct{})
+			readErr := make(chan error, 1)
+			// The timeout must leave room to start the write, or nothing is written
+			// and the connection legitimately stays open.
+			const timeout = 500 * time.Millisecond
+			client := streamTimeoutClient(t, network, timeout, func(conn net.Conn) {
+				<-release // Do not read until the client has timed out
+				// The read ends before its deadline only if the client closed the connection
+				_, err := io.Copy(io.Discard, conn)
+				readErr <- err
+			})
+
+			var data = make([]byte, 10*1024*1024) // 10MB of data (hex encoded, so effectively 20) to ensure it is not just cached in the kernel
+			_, _ = rand.Read(data)
+			start := time.Now()
+			err := client.SendRaw(hex.EncodeToString(data))
+			elapsed := time.Since(start)
+			close(release)
+			if !isTimeout(err) {
+				t.Fatalf("expected timeout error, got: %v", err)
+			}
+			if elapsed > timeout+time.Second {
+				t.Fatalf("message blocked for %s, far longer than the timeout", elapsed)
+			}
+			if err := <-readErr; isTimeout(err) {
+				t.Fatalf("connection was not closed after partial write: %v", err)
+			}
+		})
+	}
+}
+
+// TestStreamWithTimeoutMultipleWrites checks that the timeout applies to each
+// message on its own: a message sent after the previous one's deadline has
+// passed still succeeds.
+func TestStreamWithTimeoutMultipleWrites(t *testing.T) {
+	for _, network := range []string{"tcp", "tls"} {
+		t.Run(network, func(t *testing.T) {
+			received := make(chan string, 1)
+			const timeout = 50 * time.Millisecond
+			client := streamTimeoutClient(t, network, timeout, func(conn net.Conn) {
+				b, err := io.ReadAll(conn)
+				if err != nil {
+					t.Errorf("could not read all: %s", err)
+				}
+				received <- string(b)
+			})
+
+			for i, message := range []string{"foo", "bar", "baz"} {
+				if i > 0 {
+					time.Sleep(2 * timeout) // let the previous write's deadline pass
+				}
+				if err := client.SendRaw(message); err != nil {
+					t.Fatalf("could not send message %d: %s", i, err)
+				}
+			}
+			if err := client.Close(); err != nil {
+				t.Fatalf("could not close client: %s", err)
+			}
+			if got := <-received; got != "foo\nbar\nbaz\n" {
+				t.Fatalf("wrong messages: %q", got)
+			}
+		})
+	}
+}
+
+func TestHTTPWithTimeout(t *testing.T) {
 	release := make(chan struct{})
 	ts := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
 	defer ts.Close()
@@ -314,8 +441,7 @@ func TestWithTimeout(t *testing.T) {
 		t.Fatalf("could not create client: %s", err)
 	}
 	defer func() { _ = client.Close() }()
-	var netErr net.Error
-	if err := client.SendRaw("foo"); !errors.As(err, &netErr) || !netErr.Timeout() {
+	if err := client.SendRaw("foo"); !isTimeout(err) {
 		t.Fatalf("expected timeout error, got: %v", err)
 	}
 }

@@ -180,7 +180,14 @@ func (b *basicWriter) WriteString(s string, contentType string) (int, error) {
 	b.bytesWritten += int64(n)
 	if n > 0 && err != nil {
 		// Partial write, connection is unusable from now on, so close it
-		_ = b.conn.Close()
+		conn := b.conn
+		if tlsConn, ok := conn.(*tls.Conn); ok {
+			// Close the underlying connection directly: tls.Conn.Close first sends a
+			// close_notify alert, which blocks for up to 5 seconds if the server has stalled.
+			// See https://pkg.go.dev/crypto/tls#Conn.Close
+			conn = tlsConn.NetConn()
+		}
+		_ = conn.Close()
 	}
 	return n, err
 }

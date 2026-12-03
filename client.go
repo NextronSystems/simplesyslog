@@ -54,14 +54,24 @@ type Client struct {
 	maxBytes   int64
 }
 
-// NewClient initializes a new server connection.
+// NewClient initializes a new server connection. tlsconfig is used for TLS and
+// HTTPS connections and may be nil. Use NewClientWithOptions to set further
+// options, such as a timeout.
 // Examples:
-//   - NewClient(ConnectionUDP, "172.0.0.1:514")
-//   - NewClient(ConnectionTCP, ":514")
-//   - NewClient(ConnectionTLS, "172.0.0.1:514")
-//   - NewClient(ConnectionHTTP, "https://example.com:8080/syslog")
+//   - NewClient(ConnectionUDP, "172.0.0.1:514", nil)
+//   - NewClient(ConnectionTCP, ":514", nil)
+//   - NewClient(ConnectionTLS, "172.0.0.1:514", config)
+//   - NewClient(ConnectionHTTP, "https://example.com:8080/syslog", nil)
 func NewClient(connectionType ConnectionType, address string, tlsconfig *tls.Config) (*Client, error) {
-	connWriter, err := NewConnectionWriter(connectionType, address, tlsconfig)
+	return NewClientWithOptions(connectionType, address, WithTLSConfig(tlsconfig))
+}
+
+// NewClientWithOptions initializes a new server connection configured by opts.
+// Examples:
+//   - NewClientWithOptions(ConnectionUDP, "172.0.0.1:514")
+//   - NewClientWithOptions(ConnectionTLS, "172.0.0.1:514", WithTLSConfig(config), WithTimeout(10*time.Second))
+func NewClientWithOptions(connectionType ConnectionType, address string, opts ...Option) (*Client, error) {
+	connWriter, err := NewConnectionWriterWithOptions(connectionType, address, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("could not create connection writer: %w", err)
 	}
